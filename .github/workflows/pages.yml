@@ -1,0 +1,88 @@
+# Build the gscore web site from the gscore repository and publish it at
+# https://gscore.music/.
+#
+# The site is not kept here. It is built from gscoremusic/gscore, because
+# most of it is the program itself: the editor at /app/ is gscore compiled
+# to WebAssembly, and every score in the gallery is engraved by running
+# gscore over its samples. This repository only says where it is served.
+#
+# It is rebuilt:
+#   - when gscore's main branch changes, if gscore's own Pages workflow has a
+#     WEBSITE_TOKEN secret to send the "gscore-updated" event with;
+#   - every night, which catches anything that event missed;
+#   - when this repository changes, and by hand from the Actions tab.
+#
+# Settings → Pages → Source must be "GitHub Actions", and the custom domain
+# gscore.music is set there rather than in a CNAME file.
+
+name: Pages
+
+on:
+  push:
+    branches: [main]
+  repository_dispatch:
+    types: [gscore-updated]
+  schedule:
+    - cron: "17 4 * * *"
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "gscore branch, tag or commit to build"
+        default: main
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# One deployment at a time; a run already under way is left to finish, so a
+# half-published site is never served.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: gscoremusic/gscore
+          ref: ${{ github.event.inputs.ref || github.event.client_payload.ref || 'main' }}
+          path: gscore
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: gscore/go.mod
+          cache-dependency-path: gscore/go.sum
+
+      # gscore's own workflow tests the code and checks every page and link
+      # of the site it builds; this only builds it.
+      - name: Build the site
+        # From inside the gscore checkout, where go finds its module.
+        working-directory: gscore
+        run: sh web/build.sh "$GITHUB_WORKSPACE/dist"
+
+      - name: Check something was built
+        run: |
+          for f in index.html app/index.html app/gscore.wasm docs/index.html scores/index.html; do
+            test -s "dist/$f" || { echo "missing or empty: $f" >&2; exit 1; }
+          done
+
+      - uses: actions/configure-pages@v5
+        with:
+          enablement: true
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
